@@ -55,4 +55,7 @@ class PhaseResult:
     ok: bool = False
     receipt_no: str = ""
     outputs: list[str] = field(default_factory=list)   # 저장된 PDF 경로 등
+    # 할 일이 없어 건너뜀(차손이라 납부서가 없는 경우 등). ok=True와 함께 쓴다 — 칸은 '완료'가
+    # 되지만 로그엔 '성공'이 아니라 '건너뜀'으로 찍는다(뽑은 게 없는데 '성공'은 오해를 부른다).
+    skipped: bool = False
     reason: str = ""

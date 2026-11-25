@@ -121,6 +121,31 @@ def same_due_memo(rows: list, name: str, row: dict) -> str:
               "합산해서 다시 신고해야 하는지 확인하세요")
 
 
+def amount_of(row: dict):
+    """줄의 금액(원). 못 읽으면 None. '0 원' → 0, '5,192,840 원' → 5192840."""
+    digits = "".join(c for c in (row.get("amount") or "") if c.isdigit())
+    return int(digits) if digits else None
+
+
+async def peek(page, name: str, pick, trade_ym: str = ""):
+    """이 신고건의 줄을 **누르지 않고** 읽기만 한다(금액 확인용). 못 정하면 None — 조용히.
+
+    납부할 세액이 0원이면 납부서가 없다(출력물에 '신고서'만 뜬다). 가상계좌를 기다리기 전에
+    이걸 알아야 헛되이 기다리지 않는다.
+    """
+    rows: list = []
+    for _ in range(25):
+        try:
+            rows = await page.evaluate(_ROWS_JS, name)
+        except Exception:
+            rows = []
+        if rows:
+            break
+        await page.wait_for_timeout(400)
+    row, _msg = choose(rows, name, pick, trade_ym)
+    return row
+
+
 async def pick_and_expand(page, name: str, pick, trade_ym: str = "", log=print):
     """신고내역에서 이 신고건의 줄을 골라 '출력물 보기'를 누른다. 반환: 고른 줄(dict) | None.
 

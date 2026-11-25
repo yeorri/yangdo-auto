@@ -392,7 +392,8 @@ async def run_phases(session: BrowserSession, selected_keys: list[str], inp: Inp
         tail = (f" / 접수 {res.receipt_no}" if res.receipt_no else "") + \
                (f" / {res.reason}" if res.reason else "")
         # ⚠ 실패도 예전엔 '[v]'로 찍혀 로그창에서 초록색으로 보였다 — 실패는 '[!]'(빨강).
-        log(f"{'[v]' if res.ok else '[!]'} {mod.LABEL}: {'성공' if res.ok else '실패'}{tail}")
+        verdict = "실패" if not res.ok else ("건너뜀" if res.skipped else "성공")
+        log(f"{'[!]' if not res.ok else ('[i]' if res.skipped else '[v]')} {mod.LABEL}: {verdict}{tail}")
 
         if not res.ok and mod.KEY in FILING_KEYS:
             _log_filing_stop(results, res, phases, log)

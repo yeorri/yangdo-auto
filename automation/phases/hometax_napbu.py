@@ -64,5 +64,6 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         res.reason = f"납부서 {len(res.outputs)}건 {verb} 완료"
     else:
         res.ok = True  # 차손/무납부서 — 정상(없음)
-        res.reason = "납부서 없음(차손 등) — 건너뜀"
+        res.skipped = True
+        res.reason = "납부서 없음(차손 등)"
     return res

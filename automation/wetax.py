@@ -354,6 +354,7 @@ async def _print_reports(ctx, page, pdf_dir, name: str, kinds: list, output_mode
     due = pdf_save.fmt_due(row.get("due", "")) if "납부서" in kinds else ""
     tip = row.get("tip", "")
     result["memo"] = row.get("memo", "")      # 납부기한이 같은 신고건이 또 있음 — 단계 결과에 덧붙인다
+    result["amount"] = wetaxrow.amount_of(row)   # 납부서가 없을 때 '0원이라 없음'과 '아직 안 뜸'을 가른다
 
     specs = []
     if "신고서" in kinds:
@@ -397,6 +398,17 @@ async def _print_reports(ctx, page, pdf_dir, name: str, kinds: list, output_mode
             result["failed"].append(kind)
         await page.wait_for_timeout(1500)
     return result
+
+
+async def napbu_amount(page, name: str, pick=None, trade_ym: str = "", log=print):
+    """이 신고건의 납부할 금액(원)을 신고내역에서 읽는다. 알 수 없으면 None(평소대로 진행)."""
+    try:
+        if not await open_inquiry(page, lambda m: None):
+            return None
+        row = await wetaxrow.peek(page, name, pick, trade_ym)
+    except Exception:
+        return None
+    return wetaxrow.amount_of(row) if row else None
 
 
 async def print_singo(ctx, page, pdf_dir, name: str, output_mode: str = "pdf",

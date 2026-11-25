@@ -82,6 +82,17 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         log(f"[!] {res.reason}")
         return res
 
+    # 기다리기 전에 금액부터 본다 — 0원(차손·비과세)이면 납부서가 없으니 가상계좌를 기다릴 이유가 없다.
+    # (예전엔 무조건 기다린 뒤 '납부서 없음'을 '성공'으로 찍었다. 2026-11-25 고객F·고객G 0원 건.)
+    await page.bring_to_front()
+    amount = await W.napbu_amount(page, inp.name_label, inp.wetax_pick, inp.wetax_trade_ym, log)
+    if amount == 0:
+        res.ok = True
+        res.skipped = True
+        res.reason = "납부할 세액 0원 — 납부서 없음(가상계좌 대기 생략)"
+        log(f"[i] (위택스) {inp.name_label}: {res.reason}")
+        return res
+
     await _wait_napbu(int(inp.napbu_wait_sec or 0), emit, stop_check,
                       skip_check=getattr(inp, "napbu_skip_check", None),
                       extend_check=getattr(inp, "napbu_extend_check", None))
@@ -105,8 +116,17 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         res.ok = True
         res.reason = f"납부서 {len(res.outputs)}건 {verb} 완료"
     else:
-        res.ok = True  # 가상계좌 미생성/차손 — 없음(나중에 재실행 가능)
-        res.reason = "납부서 없음(가상계좌 미생성/차손) — 나중에 재실행 가능"
+        amt = summary.get("amount", amount)
+        if amt:
+            # 낼 세금이 있는데 납부서 링크가 없다 — 끝난 게 아니다. '완료'로 두면 다시 돌릴 생각을 못 한다.
+            res.reason = (f"납부할 세액 {amt:,}원인데 납부서가 아직 없음 — "
+                          f"잠시 뒤 이 칸을 다시 켜서 실행하세요")
+            log(f"[!] (위택스) {res.reason}")
+        else:
+            res.ok = True
+            res.skipped = True
+            res.reason = ("납부할 세액 0원 — 납부서 없음" if amt == 0
+                          else "납부서 없음(차손이거나 아직 생성 전) — 필요하면 나중에 다시 실행")
     if summary.get("memo"):
         # 진행은 했지만 사람이 확인할 것이 있다 — 결과 줄에도 남겨 로그 끝에서 다시 보이게.
         res.reason += " / ⚠ 납부기한이 같은 신고건이 또 있음(로그 확인)"
