@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import taxtypes
+
 _YM_NAME = re.compile(r"(20\d{4})([가-힣]{2,10})")
 _NAME = re.compile(r"([가-힣]{2,10})")
 
@@ -31,6 +33,36 @@ def read_text(path) -> str:
     return b.decode("cp949", errors="replace")
 
 
+def parse_inherit_file(path) -> dict:
+    """상속세 변환파일(G101000)에서 피상속인·대표상속인 추출.
+
+    2026-12-22 실제 파일 2건으로 위치 확인(CP949 **바이트** 기준):
+      01 레코드 [9:22] 대표상속인 주민번호, [58:88] 세무대리인 이름(⚠ 신고인이 아니다)
+      02 레코드 [9:39] 대표상속인 성명 [39:52] 주민번호, [209:239] 피상속인 성명, [369:377] 상속개시일
+    name은 **피상속인**(파일 이름과 같음 — 저장 파일명·목록 표시용), rrn은 **대표상속인**
+    (양도 파일에서 납세자 번호가 있는 자리와 같다 — 홈택스 조회용).
+    반환 키는 parse_convert_file과 같고, heir(대표상속인 성명)·death_ymd(상속개시일)가 더 있다.
+    """
+    out = {"name": "", "rrn": "", "report_ym": "", "ok": False, "heir": "", "death_ymd": ""}
+    try:
+        recs = Path(path).read_bytes().splitlines()
+    except OSError:
+        return out
+    r2 = next((r for r in recs if r[:2] == b"02"), b"")
+
+    def cut(a: int, b: int) -> str:
+        return r2[a:b].decode("cp949", errors="replace").strip()
+
+    rrn, day = cut(39, 52), cut(369, 377)
+    out["name"], out["heir"] = cut(209, 239), cut(9, 39)
+    if re.fullmatch(r"\d{13}", rrn):
+        out["rrn"] = rrn
+    if re.fullmatch(r"20\d{6}", day):
+        out["death_ymd"] = day
+    out["ok"] = bool(out["name"] and out["rrn"])
+    return out
+
+
 def parse_convert_file(path) -> dict:
     """변환파일에서 신고인 정보 추출. 실패해도 예외 없이 빈 값 반환.
 
@@ -38,7 +70,10 @@ def parse_convert_file(path) -> dict:
       name      신고인 성명
       rrn       주민등록번호 13자리(하이픈 없음)
       report_ym 신고연월 'YYYYMM'
+    상속세 파일은 parse_inherit_file로 읽는다(레코드 구조가 다르다).
     """
+    if taxtypes.detect(path) is taxtypes.INHERIT:
+        return parse_inherit_file(path)
     out = {"name": "", "rrn": "", "report_ym": "", "ok": False}
     try:
         text = read_text(path)
@@ -104,12 +139,16 @@ def group_by_person(paths) -> list[dict]:
         path = Path(p)
         info = parse_convert_file(path)
         fn = parse_filename(path)
+        tax = taxtypes.detect(path) or taxtypes.YANGDO
+        if tax is taxtypes.INHERIT:      # 이름 규칙이 다르다(상속_{피상속인}_{상속개시일}_{코드})
+            fn = {"trade_ym": info["death_ymd"], "asset": "", "name_in_file": fn["name_in_file"]}
         rrn, name = info["rrn"], info["name"] or fn["name_in_file"]
         key = f"{rrn}|{fn['trade_ym']}" if rrn else f"?{path.stem}"
         row = index.get(key)
         if row is None:
             row = {"name": name, "rrn": rrn, "trade_ym": fn["trade_ym"],
-                   "asset": fn["asset"], "hometax": "", "wetax": "", "mtime": 0.0}
+                   "asset": fn["asset"], "hometax": "", "wetax": "", "mtime": 0.0,
+                   "tax": tax.key, "heir": info.get("heir", "")}
             index[key] = row
             rows.append(row)
         elif name and not row["name"]:
@@ -137,7 +176,8 @@ def scan_folder(folder) -> list[dict]:
         return []
     exts = [e.upper() for e in HOMETAX_EXTS + WETAX_EXTS]
     paths = [p for p in root.iterdir()
-             if p.is_file() and p.suffix.upper() in exts]
+             if p.is_file() and p.suffix.upper() in exts
+             and taxtypes.detect(p) is not None]        # 아직 지원하지 않는 증여 등은 빼 둔다
     rows = group_by_person(paths)
     rows.sort(key=lambda r: r["mtime"], reverse=True)
     return rows

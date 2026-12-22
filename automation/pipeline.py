@@ -18,6 +18,7 @@ from . import browser as B
 from . import ersfile
 from . import filed
 from . import pdf_save
+from . import taxtypes
 from .phases import ALL_PHASES, PHASE_BY_KEY
 from .phases.base import Inputs, PhaseResult
 
@@ -63,12 +64,14 @@ def _merge_documents(results: list[PhaseResult], inp: Inputs, log) -> None:
     #   단계 성공 여부만 보면 안 된다: 2026-10-22에 신고서 0건이 '성공'으로 보고돼
     #   접수증+지방세만 병합되고 원본이 지워졌다. 파일 자체가 있는지를 직접 센다.
     #   (④만 다시 돌리는 경우도 지방세가 없어 병합하지 않는다 — 기존 병합본을 덮지 않게.)
+    #   상속세는 지방세가 없으므로 접수증 + 홈택스 신고서만 본다.
+    tax = taxtypes.get(inp.tax)
     missing = []
     if not receipt:
         missing.append("접수증")
     if not ht_reports:
-        missing.append("양도세 신고서")
-    if not wt_reports:
+        missing.append("양도세 신고서" if tax is taxtypes.YANGDO else f"{tax.label} 신고서")
+    if tax.has_wetax and not wt_reports:
         missing.append("지방세 신고서")
     for key, label in (("hometax_docs", "홈택스 접수증·신고서"), ("wetax_docs", "위택스 신고서")):
         res = next((r for r in results if r.key == key), None)
@@ -459,6 +462,8 @@ async def run_batch(session: BrowserSession, jobs: list[tuple], emit: Emit,
     def log(m: str):
         emit("log", text=m)
 
+    # 그 세목에 없는 단계는 여기서도 뺀다(GUI가 이미 빼지만, 상속 건이 위택스로 가는 일은 없어야 한다).
+    jobs = [(inp, [k for k in keys if taxtypes.get(inp.tax).runs(k)]) for inp, keys in jobs]
     if not jobs:
         log("[!] 실행할 신고인이 없습니다.")
         emit("done", results=[])
@@ -466,6 +471,15 @@ async def run_batch(session: BrowserSession, jobs: list[tuple], emit: Emit,
 
     last_key = "wetax_napbu"
     defer_napbu = len(jobs) > 1 and any(last_key in keys for _inp, keys in jobs)
+
+    # 세목이 섞이면 사람마다 필요한 사이트가 다르다. 사람 차례마다 확인하면 상속 건을 다 하고
+    # 양도 차례에 가서야 위택스 로그인을 기다리며 멈춘다 → 시작할 때 한꺼번에 확인한다.
+    if len({inp.tax for inp, _keys in jobs}) > 1:
+        used = {k for _inp, keys in jobs for k in keys}
+        sites = list(dict.fromkeys(m.SITE for m in ALL_PHASES if m.KEY in used))
+        if sites and await session.ensure(sites, jobs[0][0].output_mode, emit, stop_check) is None:
+            emit("done", results=[])
+            return []
 
     out: list = [[] for _ in jobs]
     stopped = False          # 신고 실패로 전체 중단했는가

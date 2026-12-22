@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .. import browser as B
 from .. import hometax as H
+from .. import taxtypes
 from .. import rowpick as R
 from .base import Inputs, PhaseResult
 
@@ -21,9 +22,10 @@ SITE = "홈택스"
 async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
     log = lambda m: emit("log", text=m)
     res = PhaseResult(KEY, LABEL)
+    tax = taxtypes.get(inp.tax)
 
     if not inp.seller_rrn or len(inp.seller_rrn.replace("-", "")) != 13:
-        res.reason = "양도인 주민번호(13자리) 필요"
+        res.reason = f"{tax.person} 주민번호(13자리) 필요"
         log(f"[!] {res.reason}")
         return res
     out_dir = Path(inp.output_dir) if inp.output_dir else (Path.home() / "Downloads")
@@ -35,7 +37,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         return res
     await page.bring_to_front()
 
-    if not await H.navigate_to_inquiry(page, log):
+    if not await H.navigate_to_inquiry(page, log, tax):
         res.reason = "신고내역 조회 화면 진입 실패"
         return res
     if not await H.query_inquiry(page, inp.seller_rrn, log):
@@ -51,7 +53,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
     res.receipt_no = rc
     summary = await H.print_napbu(
         ctx, page, out_dir, label=inp.name_label, output_mode=inp.output_mode,
-        include_name=inp.include_name, log=log, receipt_no=rc,
+        include_name=inp.include_name, log=log, receipt_no=rc, tax=tax,
     )
     res.outputs = summary.get("saved", [])
     failed = summary.get("failed", [])

@@ -21,6 +21,9 @@ dist/
 *.xlsx
 !sample*.xlsx
 
+# 신고 기록 — 변환파일 경로에 성명이 들어 있다. 소스로 실행하면 이 폴더에 생긴다
+filed.json
+
 # 기타
 *.log
 .env

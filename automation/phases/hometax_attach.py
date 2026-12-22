@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .. import browser as B
 from .. import hometax as H
+from .. import taxtypes
 from .. import rowpick as R
 from .base import Inputs, PhaseResult
 
@@ -49,6 +50,7 @@ def bad_attach_names(folder) -> list[tuple[str, str]]:
 async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
     log = lambda m: emit("log", text=m)
     res = PhaseResult(KEY, LABEL)
+    tax = taxtypes.get(inp.tax)
 
     folder = Path(inp.attach_folder) if inp.attach_folder else None
     if not folder or not folder.is_dir():
@@ -96,7 +98,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         log("[i] OneDrive 등 클라우드 폴더면 해당 파일을 '이 장치에 항상 유지'로 받아두세요.")
         return res
     if not inp.seller_rrn or len(inp.seller_rrn.replace("-", "")) != 13:
-        res.reason = "양도인 주민번호(13자리) 필요"
+        res.reason = f"{tax.person} 주민번호(13자리) 필요"
         log(f"[!] {res.reason}")
         return res
 
@@ -107,7 +109,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         return res
     await page.bring_to_front()
 
-    if not await H.navigate_to_attach(page, log):
+    if not await H.navigate_to_attach(page, log, tax):
         res.reason = "부속서류 화면 진입 실패"
         return res
 
@@ -118,7 +120,8 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         return res
     # 어느 신고건인가 — 같은 사람 신고건이 여러 줄일 수 있다. 접수번호를 정하지 못하면 멈춘다
     # (다른 건에 첨부하거나, [수정]으로 다른 건의 부속서류를 지우는 것보다 멈추는 게 낫다).
-    rc = await R.resolve(page, inp.hometax_receipt_no, inp.hometax_filed_now, log, screen="부속서류")
+    rc = await R.resolve(page, inp.hometax_receipt_no, inp.hometax_filed_now, log, screen="부속서류",
+                         must_have=tax.row_word)
     if not rc:
         res.reason = "어느 신고건인지 특정하지 못함 — 첨부하지 않음"
         return res
@@ -153,7 +156,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         if stop_check and stop_check():
             res.reason = "중단됨"
             return res
-        if not await H.navigate_to_attach(page, log):
+        if not await H.navigate_to_attach(page, log, tax):
             res.reason = "삭제 후 부속서류 화면 재진입 실패"
             return res
 

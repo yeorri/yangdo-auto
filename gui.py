@@ -1,4 +1,4 @@
-"""양도소득세 홈택스+위택스 신고 자동화 — Tkinter GUI (모던 테마).
+"""양도소득세(홈택스+위택스)·상속세(홈택스) 신고 자동화 — Tkinter GUI (모던 테마).
 
 phase를 각각 켜고(선택 실행) 전부 켜서(연속 실행) 돌릴 수 있다. 기본 순서는 레지스트리 순.
 순수 Tkinter Canvas로 그린 커스텀 테마(외부 의존성 없음): 다크 헤더 + 화이트 카드 +
@@ -44,6 +44,7 @@ from automation import ALL_PHASES, BrowserSession, Inputs, run_batch
 from automation.pipeline import FILING_KEYS
 from automation import filed
 from automation import ersfile
+from automation import taxtypes
 from automation.phases.hometax_attach import bad_attach_names
 from automation.browser import app_data_dir
 
@@ -84,6 +85,10 @@ CONSOLE_FG = "#E2E8F0"
 SITE_BADGE = {
     "홈택스": ("#DBEAFE", "#1D4ED8"),
     "위택스": ("#DCFCE7", "#15803D"),
+}
+TAX_BADGE = {
+    "yangdo": ("#EEF2FF", "#4F46E5"),
+    "inherit": ("#FEF3C7", "#B45309"),
 }
 
 
@@ -246,7 +251,7 @@ class Segmented(tk.Canvas):
 
 
 class CellPill(tk.Canvas):
-    """실행 단계 × 신고인 칸. 다섯 가지뿐이다.
+    """실행 단계 × 신고인 칸. 다섯 가지뿐이다(+ 그 세목에 없는 단계는 '해당 없음'으로 잠긴다).
 
         ☑ 대기   이번에 돌릴 칸            → [시작]하면 실행
         ☐ 제외   뺀 칸(아직 한 적 없음)     → 건너뜀
@@ -270,6 +275,10 @@ class CellPill(tk.Canvas):
         "ok": ("완료", "#DCFCE7", "#15803D"),
         "fail": ("실패", "#FEE2E2", "#B91C1C"),
     }
+    FIXED = {  # 누를 수 없는 칸 — 상속세의 위택스 단계(없음), 아직 만들지 않은 단계
+        "na": ("해당 없음", CARD, "#94A3B8"),
+        "soon": ("준비 중", CARD, "#94A3B8"),
+    }
 
     def __init__(self, parent, var: tk.BooleanVar, bg, width=62, height=22):
         super().__init__(parent, width=width, height=height, bg=bg,
@@ -292,7 +301,7 @@ class CellPill(tk.Canvas):
             pass
 
     def _click(self, _e):
-        if not self.locked:
+        if not self.locked and self.status not in self.FIXED:
             self.var.set(not self.var.get())
 
     def set_status(self, status: str):
@@ -301,7 +310,7 @@ class CellPill(tk.Canvas):
 
     def set_locked(self, b: bool):
         self.locked = b
-        self.configure(cursor="arrow" if b else "hand2")
+        self.configure(cursor="arrow" if b or self.status in self.FIXED else "hand2")
 
     def label(self) -> str:
         """지금 칸에 보이는 글자."""
@@ -310,6 +319,8 @@ class CellPill(tk.Canvas):
     def _look(self):
         if self.status == "run":
             return self.RUN
+        if self.status in self.FIXED:
+            return self.FIXED[self.status]
         if self.var.get():
             return self.WAIT
         return self.REST.get(self.status, self.REST["idle"])
@@ -318,6 +329,9 @@ class CellPill(tk.Canvas):
         self.delete("all")
         label, fill, fg = self._look()
         round_rect(self, 1, 1, self.w - 1, self.h - 1, 8, fill=fill, outline="")
+        if self.status in self.FIXED:         # 체크 표시 없이 글자만
+            self.create_text(self.w / 2, self.h / 2, text=label, fill=fg, font=(FONT, 8))
+            return
         mark = "" if self.status == "run" else ("☑" if self.var.get() else "☐")
         if self.w >= 56:                      # 넉넉하면 체크+글자
             self.create_text(12, self.h / 2, text=mark, fill=fg, font=(FONT, 8))
@@ -361,7 +375,7 @@ class PersonPicker(tk.Toplevel):
         super().__init__(master)
         self.title("신고인 선택")
         self.configure(bg=BG)
-        self.geometry("640x520")
+        self.geometry("690x520")
         self.transient(master)
         self.grab_set()
         self.on_pick = on_pick
@@ -427,7 +441,7 @@ class PersonPicker(tk.Toplevel):
         # 헤더
         hd = tk.Frame(self.list_frame, bg=CARD)
         hd.pack(fill="x", padx=10, pady=(8, 2))
-        for txt, w in (("", 3), ("성명", 8), ("양도연월", 9), ("자산", 7),
+        for txt, w in (("", 3), ("세목", 5), ("성명", 8), ("양도월·상속일", 12), ("자산", 7),
                        ("홈택스", 6), ("위택스", 6), ("만든 시각", 12)):
             tk.Label(hd, text=txt, width=w, anchor="w", bg=CARD, fg=MUTE,
                      font=(FONT, 8, "bold")).pack(side="left")
@@ -442,13 +456,18 @@ class PersonPicker(tk.Toplevel):
             def cell(text, w, fg=INK, bold=False):
                 tk.Label(row, text=text, width=w, anchor="w", bg=CARD, fg=fg,
                          font=(FONT, 9, "bold" if bold else "normal")).pack(side="left")
+            tax = taxtypes.get(r["tax"])
+            cell(tax.short, 5, fg=TAX_BADGE[tax.key][1], bold=True)
             cell(r["name"] or "?", 8, bold=True)
-            cell(r["trade_ym"] or "-", 9)
+            cell(r["trade_ym"] or "-", 12)
             cell(r["asset"] or "-", 7)
             cell("있음" if r["hometax"] else "없음", 6,
                  fg="#15803D" if r["hometax"] else "#B91C1C")
-            cell("있음" if r["wetax"] else "없음", 6,
-                 fg="#15803D" if r["wetax"] else "#B91C1C")
+            if tax.has_wetax:
+                cell("있음" if r["wetax"] else "없음", 6,
+                     fg="#15803D" if r["wetax"] else "#B91C1C")
+            else:
+                cell("-", 6, fg=MUTE)         # 상속세엔 지방세 신고가 없다
             t = datetime.fromtimestamp(r["mtime"]).strftime("%m-%d %H:%M") if r["mtime"] else "-"
             cell(t, 12, fg=MUTE)
         self._refresh_count()
@@ -473,7 +492,7 @@ class PersonPicker(tk.Toplevel):
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("양도소득세 신고 자동화")
+        root.title("양도·상속세 신고 자동화")
         # 창 크기·위치 — 화면에 들어가는 선에서 최대로 잡고 가운데 배치.
         # (고정 높이로 두면 작업표시줄·타이틀바 때문에 아래가 잘려 매번 옮겨야 했음)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -587,7 +606,7 @@ class App:
         head.pack(fill="x", side="top")
         hin = tk.Frame(head, bg=HEAD)
         hin.pack(fill="x", padx=24, pady=(18, 16))
-        tk.Label(hin, text="양도소득세 신고 자동화", bg=HEAD, fg="#FFFFFF",
+        tk.Label(hin, text="양도·상속세 신고 자동화", bg=HEAD, fg="#FFFFFF",
                  font=(FONT, 18, "bold")).pack(anchor="w")
         tk.Label(hin, text="홈택스 · 위택스   |   파일변환 신고 → 부속서류 제출 → 서류 PDF·출력",
                  bg=HEAD, fg="#94A3B8", font=(FONT, 9)).pack(anchor="w", pady=(3, 0))
@@ -694,6 +713,8 @@ class App:
         self._cells: dict = {}          # (phase_key, person_idx) -> CellPill
         self._cell_vars: dict = {}      # (phase_key, person_idx) -> BooleanVar
         self._phase_rows: dict = {}     # phase_key -> 셀이 들어갈 프레임
+        self._fixed_cells: set = set()  # 누를 수 없는 칸(해당 없음·준비 중)의 (phase_key, person_idx)
+        self._matrix_for: list = []     # 지금 그려진 칸의 주인 — [(신고인, 세목)] (칸 번호 순서)
 
         body = tk.Frame(c, bg=CARD)
         body.pack(fill="x", padx=16, pady=(0, 8))
@@ -791,9 +812,23 @@ class App:
             holder.pack_propagate(False)
             tk.Label(holder, text=nm[:4], bg=CARD, fg=MUTE,
                      font=(FONT, 8, "bold")).pack(expand=True)
-        # 셀
-        old = self._cell_vars
-        old_status = {k: c.status for k, c in self._cells.items()}   # 사람을 추가해도 결과는 남긴다
+        # 셀 — 결과·체크는 **사람을 따라** 옮긴다. 칸 번호로 옮기면 끝난 사람을 목록에서 지웠을 때
+        # 다음 사람이 '완료'로 보이고 실행에서 빠진다(신고 누락). 상속의 '해당 없음'도 옆 사람에게 옮아간다.
+        prev = self._matrix_for
+        self._matrix_for = self._matrix_people()
+        if prev:
+            came_from = {i: next((j for j, (q, _t) in enumerate(prev) if q is pv), None)
+                         for i, (pv, _t) in enumerate(self._matrix_for)}
+        else:
+            came_from = {0: 0}      # 아직 아무도 없을 때 미리 눌러 둔 칸은 첫 사람에게
+        old, old_status = {}, {}
+        for i, j in came_from.items():
+            for mod in ALL_PHASES:
+                k = (mod.KEY, j)
+                if k in self._cells and k not in self._fixed_cells:   # 잠긴 칸은 물려주지 않는다
+                    old[(mod.KEY, i)] = self._cell_vars[k]
+                    old_status[(mod.KEY, i)] = self._cells[k].status
+        self._fixed_cells = set()
         self._cells.clear()
         self._cell_vars = {}
         for mod in ALL_PHASES:
@@ -802,6 +837,17 @@ class App:
                 w.destroy()
             for i in range(n):
                 key = (mod.KEY, i)
+                tax = taxtypes.get(active[i]["tax"].get()) if i < len(active) else taxtypes.YANGDO
+                if not tax.runs(mod.KEY):
+                    # 그 세목에 없는(또는 아직 없는) 단계 — 꺼진 채로 잠근다. 줄 전체 켜기에서도 빠진다.
+                    self._fixed_cells.add(key)
+                    self._cell_vars[key] = v = tk.BooleanVar(value=False)
+                    cell = CellPill(holder, v, CARD, width=cw)
+                    cell.pack(side="left", padx=1, pady=4)
+                    cell.set_status("na" if mod.KEY in tax.na_phases else "soon")
+                    cell.set_locked(self._busy)
+                    self._cells[key] = cell
+                    continue
                 v = old.get(key)
                 if v is None:
                     v = tk.BooleanVar(value=getattr(mod, "DEFAULT_ON", True))
@@ -820,6 +866,19 @@ class App:
         except Exception:
             pass
 
+    def _matrix_people(self) -> list:
+        return [(pv, pv["tax"].get()) for pv in self.people if not self._is_blank(pv)]
+
+    def _sync_matrix(self):
+        """빈칸에 직접 입력하는 등으로 신고인 구성이 달라졌으면 칸을 다시 그린다.
+        (칸 번호 = 입력된 사람 순서라, 안 맞으면 남의 칸 설정으로 실행된다.)"""
+        if self._busy or not hasattr(self, "_phase_rows"):
+            return
+        now = self._matrix_people()
+        if len(now) != len(self._matrix_for) or any(
+                a is not b or t != u for (a, t), (b, u) in zip(now, self._matrix_for)):
+            self._render_phase_matrix()
+
     def _row_on(self, phase_key: str) -> bool:
         """그 단계 줄에 켜진(대기) 칸이 하나라도 있는가 — '이 단계를 이번에 쓰는가'."""
         return any(v.get() for (k, _i), v in self._cell_vars.items() if k == phase_key)
@@ -829,8 +888,8 @@ class App:
         if self._busy:
             return
         on = not self._row_on(phase_key)
-        for (k, _i), v in self._cell_vars.items():
-            if k == phase_key and v.get() != on:
+        for (k, i), v in self._cell_vars.items():
+            if k == phase_key and (k, i) not in self._fixed_cells and v.get() != on:
                 v.set(on)
 
     def _on_cells_changed(self):
@@ -945,6 +1004,15 @@ class App:
                      font=(FONT, 8, "bold"), padx=7).pack(side="left")
             RButton(hd, "×", lambda i=idx: self._remove_person(i), kind="mini", bg=CARD,
                     width=24, height=20, font=(FONT, 9, "bold")).pack(side="right")
+            tax = taxtypes.get(pv["tax"].get())
+            bbg, bfg = TAX_BADGE[tax.key]
+            badge = tk.Label(hd, text=tax.short, bg=bbg, fg=bfg, font=(FONT, 8, "bold"), padx=7,
+                             cursor="hand2")
+            badge.pack(side="left", padx=(4, 0))
+            badge.bind("<Button-1>", lambda _e, p=pv: self._switch_tax(p))
+            note = self._tax_note(pv)
+            if note:
+                tk.Label(hd, text=note, bg=CARD, fg=MUTE, font=(FONT, 8)).pack(side="left", padx=(6, 0))
             for _text, key, pick, _hint in self.PERSON_FIELDS:
                 cell = tk.Frame(col, bg=CARD, height=self.ROW_H)
                 cell.pack(fill="x")
@@ -959,6 +1027,11 @@ class App:
                 # 긴 경로는 끝부분이 보이도록
                 e.bind("<FocusOut>", lambda ev, ent=e: ent.xview_moveto(1.0))
                 pv.setdefault("_entries", {})[key] = e
+                if key == "wetax" and not tax.has_wetax:      # 상속세엔 위택스 변환파일이 없다
+                    e.configure(state="disabled", disabledbackground="#F1F5F9")
+                    tk.Label(inner, text="해당 없음", bg=CARD, fg=MUTE,
+                             font=(FONT, 8)).pack(side="left", padx=(6, 0))
+                    continue
                 if pick:
                     def cmd(v=pv[key], ent=e, pk=pick):
                         (self._pick_dir if pk == "dir" else self._pick_file)(v)
@@ -976,7 +1049,48 @@ class App:
               for _t, k, _p, _h in self.PERSON_FIELDS}
         for v in pv.values():
             v.trace_add("write", lambda *a: self._refresh_validation())
+        # 세목 — 변환파일이 정한다. 파일 없이 직접 입력할 때만 배지를 눌러 바꾼다.
+        pv["tax"] = tk.StringVar(value=row.get("tax") or "yangdo")
+        pv["heir"] = tk.StringVar(value=row.get("heir") or "")     # 상속: 조회용 번호의 주인
+        pv["hometax"].trace_add("write", lambda *a, p=pv: self._on_hometax_changed(p))
         return pv
+
+    def _on_hometax_changed(self, pv: dict):
+        """홈택스 변환파일이 바뀌면 그 파일의 세목으로 맞춘다."""
+        path = pv["hometax"].get().strip()
+        if not os.path.isfile(path):
+            return
+        tax = taxtypes.detect(path)
+        if tax is None:                     # 지원하지 않는 파일 — _missing이 막고 알려준다
+            return
+        pv["heir"].set(ersfile.parse_convert_file(path).get("heir", ""))
+        if tax.key != pv["tax"].get():
+            self._set_tax(pv, tax.key)
+
+    def _switch_tax(self, pv: dict):
+        """세목 배지 클릭 — 변환파일이 없을 때만 다음 세목으로 바꾼다(출력만 돌리는 직접 입력용)."""
+        if self._busy:
+            return
+        if pv["hometax"].get().strip():
+            self._append_log("[i] 세목은 변환파일로 정해집니다 — 바꾸려면 홈택스 변환파일을 다시 고르세요.")
+            return
+        keys = [t.key for t in taxtypes.ALL]
+        self._set_tax(pv, keys[(keys.index(pv["tax"].get()) + 1) % len(keys)])
+
+    def _set_tax(self, pv: dict, key: str):
+        pv["tax"].set(key)
+        if not taxtypes.get(key).has_wetax:
+            pv["wetax"].set("")             # 양도에서 바꾼 경우 — 상속 건에 위택스 파일이 남지 않게
+        # 입력 이벤트 처리 중에 입력칸을 부수지 않도록 한 박자 늦게 다시 그린다.
+        self.root.after_idle(self._render_people)
+
+    @staticmethod
+    def _tax_note(pv: dict) -> str:
+        """상속은 성명(피상속인)과 주민번호(대표상속인)의 주인이 다르다 — 헷갈리지 않게 적어 준다."""
+        if pv["tax"].get() != "inherit":
+            return ""
+        heir = pv["heir"].get().strip()
+        return f"피상속인 · 번호는 대표상속인{f' {heir}' if heir else ''}"
 
     def _open_picker(self):
         folder = self._settings.get("convert_folder", "")
@@ -1001,6 +1115,8 @@ class App:
                 continue          # 이미 있는 사람은 건너뜀
             blank = next((pv for pv in self.people if self._is_blank(pv)), None)
             if blank is not None:
+                blank["tax"].set(r.get("tax") or "yangdo")
+                blank["heir"].set(r.get("heir") or "")
                 for k in ("name", "rrn", "hometax", "wetax"):
                     blank[k].set(str(r.get(k, "") or ""))
             else:
@@ -1045,7 +1161,7 @@ class App:
         self._switch(opt, "파일명에 성명 포함", "공동명의 등 구분이 필요할 때", self.var_incname)
         self._switch(opt, "서류 개인정보 공개", "출력 서류에 주민번호 등 공개 표시", self.var_disclose)
         self._switch(opt, "접수증·신고서 병합",
-                     "접수증+양도세+지방세 신고서를 [접수증&신고서]로 (PDF 저장 시). "
+                     "접수증+홈택스+지방세 신고서를 [접수증&신고서]로 (PDF 저장 시). "
                      "개별 파일은 [병합전파일] 폴더로 옮겨 둠",
                      self.var_merge)
 
@@ -1103,10 +1219,16 @@ class App:
         miss: list[str] = []
 
         # 신고인마다 필요한 값이 채워졌는지 — 부족하면 "홍길동: 부속서류 폴더" 형태로 안내
-        wetax_out = sel & {"wetax_docs", "wetax_napbu"}
-        hometax_out = sel & {"hometax_docs", "hometax_napbu"}
+        rows_on = sel
         for idx, pv in enumerate(active, 1):
             who = pv["name"].get().strip() or f"{idx}번"
+            tax = taxtypes.get(pv["tax"].get())
+            sel = {k for k in rows_on if tax.runs(k)}      # 상속 건에 위택스 파일을 요구하지 않게
+            wetax_out = sel & {"wetax_docs", "wetax_napbu"}
+            hometax_out = sel & {"hometax_docs", "hometax_napbu"}
+            conv = pv["hometax"].get().strip()
+            if "hometax_filing" in sel and os.path.isfile(conv) and taxtypes.detect(conv) is None:
+                miss.append(f"{who}: 지원하지 않는 변환파일(증여세 등)")
 
             def need(key, label, _pv=pv, _who=who):
                 if not _pv[key].get().strip():
@@ -1145,6 +1267,7 @@ class App:
         return out
 
     def _refresh_validation(self):
+        self._sync_matrix()
         miss = self._missing()
         self.start_btn.set_enabled(not miss)
         self.hint_var.set(("필요: " + ", ".join(miss)) if miss else "")
@@ -1198,6 +1321,7 @@ class App:
             messagebox.showinfo("실행 중", "이미 진행 중입니다. 끝난 뒤 다시 시작하세요.")
             return
 
+        self._sync_matrix()
         selected = [m.KEY for m in ALL_PHASES if self._row_on(m.KEY)]
         if not selected:
             messagebox.showwarning("단계 없음", "실행할 칸을 하나 이상 켜세요(칸을 누르면 '대기'가 됩니다).")
@@ -1211,6 +1335,7 @@ class App:
 
         people = [Inputs(
             name_label=pv["name"].get().strip() or f"{i}번",
+            tax=pv["tax"].get(),
             wetax_convert_file=pv["wetax"].get().strip(),
             hometax_convert_file=pv["hometax"].get().strip(),
             seller_rrn="".join(c for c in pv["rrn"].get() if c.isdigit()),

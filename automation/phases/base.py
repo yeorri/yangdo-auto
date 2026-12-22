@@ -12,9 +12,10 @@ from dataclasses import dataclass, field
 class Inputs:
     """실행 전에 GUI에서 한 번에 받아두는 입력. phase가 필요한 것만 골라 쓴다."""
     name_label: str = "납세자"          # 파일명/로그용 라벨
+    tax: str = "yangdo"                 # 세목(taxtypes.TaxType.key) — 양도 / 상속
     wetax_convert_file: str = ""        # 위택스 지방세 변환파일
     hometax_convert_file: str = ""      # 홈택스 양도세 변환파일
-    seller_rrn: str = ""                # 양도인 주민등록번호 (부속서류용)
+    seller_rrn: str = ""                # 조회용 주민등록번호 — 양도인 / 상속은 대표상속인
     attach_folder: str = ""             # 부속서류 폴더 (안의 파일 전부 첨부)
     # 부속서류 '수정' — 이미 제출된 건이면 기존 제출분을 지우고 다시 낸다.
     # ⚠ 되돌릴 수 없으므로 기본 꺼짐. 꺼진 상태에서 이미 제출된 건을 만나면 지우지 않고

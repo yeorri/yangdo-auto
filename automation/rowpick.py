@@ -22,7 +22,7 @@ import re
 RECEIPT_RE = re.compile(r"\d{3}-\d{4}-\d-\d{6,}")
 PICK = '[data-yd-pick="1"]'
 
-# 조회 결과의 줄 목록: [{receipt, when, labels}]  (화면에 보이는 순서 = 위에서부터)
+# 조회 결과의 줄 목록: [{receipt, when, text, labels}]  (화면에 보이는 순서 = 위에서부터)
 _ROWS_JS = r"""() => {
   const re = /\d{3}-\d{4}-\d-\d{6,}/;
   const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -36,7 +36,7 @@ _ROWS_JS = r"""() => {
     if (!tr || seen.has(tr)) continue;
     seen.add(tr);
     const txt = (tr.innerText || '').replace(/\s+/g, ' ');
-    rows.push({receipt: m[0],
+    rows.push({receipt: m[0], text: txt,
                when: (txt.match(/20\d\d-\d\d-\d\d \d\d:\d\d:\d\d/) || [''])[0],
                labels: [...tr.querySelectorAll('a, button, input[type=button]')].filter(vis).map(lab)
                          .filter(t => t && t.length <= 8)});
@@ -86,7 +86,8 @@ async def wait_rows(page, timeout: float = 8.0) -> list:
     return r
 
 
-async def resolve(page, receipt_no: str, filed_now: bool, log=print, screen: str = "신고내역") -> str:
+async def resolve(page, receipt_no: str, filed_now: bool, log=print, screen: str = "신고내역",
+                  must_have: str = "") -> str:
     """이번에 다룰 신고건의 접수번호를 정한다. 정하지 못하면 '' — 호출측은 **멈춰야 한다**
     (다른 신고건의 서류를 뽑거나 다른 건의 부속서류를 지우는 것보다 멈추는 게 낫다).
 
@@ -94,6 +95,9 @@ async def resolve(page, receipt_no: str, filed_now: bool, log=print, screen: str
       2) 줄이 하나면 그 줄.
       3) 이번 실행에서 방금 신고했으면 접수일시가 가장 늦은 줄.
       4) 그 밖(여러 줄인데 어느 건인지 모름)은 멈춤.
+
+    must_have(상속: '상속'): 접수번호를 모를 때 2)·3)은 그 글자가 든 줄에서만 고른다. 대표상속인
+    번호로 조회하면 그 사람의 양도 신고건이 나올 수도 있어, 한 줄뿐이라고 그 줄을 쓰면 안 된다.
     """
     rs = await wait_rows(page)
     if not rs:
@@ -107,8 +111,14 @@ async def resolve(page, receipt_no: str, filed_now: bool, log=print, screen: str
             return receipt_no
         log(f"[!] (홈택스) 접수번호 {receipt_no} 줄이 {screen} 조회 결과에 없음 (조회된 접수번호: {', '.join(have)})")
         return ""
+    if must_have:
+        rs = [r for r in rs if must_have in r["text"]]
+        if not rs:
+            log(f"[!] (홈택스) 접수번호를 모르는데 {screen} 조회 결과에서 '{must_have}' 신고건임을 확인할 수 없음"
+                f" (조회된 접수번호: {', '.join(have)})")
+            return ""
     if len(rs) == 1:
-        return have[0]
+        return rs[0]["receipt"]
     if filed_now and all(r["when"] for r in rs):
         newest = max(rs, key=lambda r: r["when"])
         log(f"[i] (홈택스) 신고건 {len(rs)}건 중 방금 신고한 건(접수일시 {newest['when']}) "

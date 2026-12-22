@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import pdf_save
 from . import rowpick as R
+from . import taxtypes
 from .browser import HOMETAX_URL
 
 # 접수번호 패턴 (예: 123-2026-2-500000000000)
@@ -96,12 +97,39 @@ async def reset_to_home(page, log=print) -> None:
         log(f"[!] (홈택스) 홈 리셋 실패: {str(e)[:60]}")
 
 
-async def navigate_to_file_convert(page, log=print) -> bool:
-    """어떤 화면에 있든: 홈으로 리셋 → 신고/납부→양도소득세→파일변환신고(재시도 견고화)."""
+async def _on_tax_screen(page, tax, log=print, timeout: float = 15.0) -> bool:
+    """들어온 화면이 그 세목의 신고 화면인가 — 제목(h2)으로 대조. title이 없는 세목은 그냥 통과.
+
+    세목별 화면이 같은 부품이라 버튼·문구만 봐서는 어느 세목인지 알 수 없다. 엉뚱한 세목 화면에
+    파일을 올리거나 제출하지 않도록 제목을 본다.
+    """
+    if not tax.title:
+        return True
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while True:
+        try:
+            titles = await page.evaluate("""() => [...document.querySelectorAll('h2')]
+                .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+                .map(e => (e.innerText || '').trim())""")
+        except Exception:
+            titles = []
+        if tax.title in titles:
+            return True
+        if loop.time() >= deadline:
+            log(f"[!] (홈택스) '{tax.title}' 화면이 아님 (보이는 제목: {', '.join(titles)[:60] or '없음'})")
+            return False
+        await page.wait_for_timeout(400)
+
+
+async def navigate_to_file_convert(page, log=print, tax=taxtypes.YANGDO) -> bool:
+    """어떤 화면에 있든: 홈으로 리셋 → 신고/납부→(세목)→파일변환신고(재시도 견고화)."""
     await reset_to_home(page, log)
-    log("[i] (홈택스) 신고/납부 → 양도소득세 → 파일변환신고")
-    if not await _open_and_click_submenu(page, "신고/납부", "양도소득세", log):
-        log("[!] (홈택스) 양도소득세 메뉴 진입 실패")
+    log(f"[i] (홈택스) 신고/납부 → {tax.menu} → 파일변환신고")
+    if not await _open_and_click_submenu(page, "신고/납부", tax.menu, log):
+        log(f"[!] (홈택스) {tax.menu} 메뉴 진입 실패")
+        return False
+    if not await _on_tax_screen(page, tax, log):
         return False
     await page.wait_for_timeout(1500)
     # 양도세 신고 화면의 '파일변환신고' 카드 클릭 (재시도)
@@ -211,6 +239,57 @@ async def verify_and_wait(page, log=print, timeout: int = 150) -> str:
             log(f"  ... (홈택스) 검증 대기 ({sec}s)")
         await asyncio.sleep(2)
     return "시간초과"
+
+
+async def verified_file_name(page) -> str:
+    """검증결과내역에 표시된 파일 이름(없으면 '')."""
+    try:
+        return await page.evaluate("""() => {
+            const e = document.querySelector('[id$="tbx_frVrfFileName"]');
+            return e ? (e.innerText || '').trim() : ''; }""")
+    except Exception:
+        return ""
+
+
+def same_convert_file(shown: str, uploaded) -> bool:
+    """화면에 표시된 이름이 올린 파일의 것인가.
+
+    같은 이름을 다시 검증하면 홈택스가 끝에 번호를 붙인다('…G101000.01' → '…G101000 (3).01',
+    2026-12-22 확인) → 번호는 떼고 비교한다.
+    """
+    def norm(name: str) -> str:
+        return re.sub(r"\s*\(\d+\)(?=\.[^.]*$)", "", name.strip()).casefold()
+    return bool(shown) and norm(shown) == norm(Path(uploaded).name)
+
+
+async def confirm_verified_file(page, uploaded, before: str, log=print, timeout: float = 90.0) -> bool:
+    """화면의 검증 결과가 **방금 올린 파일을 방금 검증한 것**인지 확인한다. 아니면 제출하면 안 된다.
+
+    왜: 홈택스는 마지막 검증 결과를 세목별로 남겨 둬서, 파일을 올리기 전부터 예전 파일의
+    '내용검증 완료'와 [제출하러 가기]가 떠 있다. 문구만으로는 새 결과인지 알 수 없다.
+      ① 이름이 올린 파일과 같고 ② 검증 전(before)에 떠 있던 이름과 달라야 한다
+      (같은 파일을 다시 검증해도 끝 번호가 바뀐다) ③ 내용검증이 끝나 있어야 한다
+      (이름이 먼저 바뀌고 내용검증이 아직 도는 사이를 '완료'로 보지 않게).
+    """
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while True:
+        shown = await verified_file_name(page)
+        try:
+            body = "".join((await page.locator("body").inner_text(timeout=3000)).split())
+        except Exception:
+            body = ""
+        finished = "검증중입니다" not in body and "[내용검증하기]가완료되었습니다" in body
+        if finished and same_convert_file(shown, uploaded) and shown != before:
+            log("[v] (홈택스) 검증된 파일이 방금 올린 파일과 같음을 확인")
+            return True
+        if loop.time() >= deadline:
+            why = ("화면의 검증 결과가 올린 파일의 것이 아님" if not same_convert_file(shown, uploaded)
+                   else "검증 결과가 새로 바뀌지 않음" if shown == before
+                   else "내용검증이 끝났는지 확인하지 못함")
+            log(f"[!] (홈택스) {why} — 제출하지 않음")
+            return False
+        await page.wait_for_timeout(500)
 
 
 async def content_check_error(page) -> bool:
@@ -444,11 +523,13 @@ async def _fill_rrn(page, rrn: str, log=print) -> bool:
     return False
 
 
-async def navigate_to_attach(page, log=print) -> bool:
-    """홈 리셋 → 신고/납부 → 양도소득세 → '신고 부속·증빙서류 제출' 모달 열기."""
+async def navigate_to_attach(page, log=print, tax=taxtypes.YANGDO) -> bool:
+    """홈 리셋 → 신고/납부 → (세목) → '신고 부속·증빙서류 제출' 모달 열기."""
     await reset_to_home(page, log)
-    if not await _open_and_click_submenu(page, "신고/납부", "양도소득세", log):
-        log("[!] (홈택스) 양도소득세 진입 실패")
+    if not await _open_and_click_submenu(page, "신고/납부", tax.menu, log):
+        log(f"[!] (홈택스) {tax.menu} 진입 실패")
+        return False
+    if not await _on_tax_screen(page, tax, log):
         return False
     if await _click_task_link(page, ["신고 부속·증빙서류 제출", "부속·증빙서류 제출", "부속·증빙서류"]):
         log("[v] (홈택스) 부속·증빙서류 제출 모달 열림")
@@ -1093,11 +1174,13 @@ async def attach_files_and_submit(popup, files: list, log=print, auto_submit: bo
 LINK_RECEIPT_INQUIRY = "신고내역 조회(접수증·납부서)"
 
 
-async def navigate_to_inquiry(page, log=print) -> bool:
-    """홈 리셋 → 신고/납부 → 양도소득세 → '신고내역 조회(접수증·납부서)' 모달."""
+async def navigate_to_inquiry(page, log=print, tax=taxtypes.YANGDO) -> bool:
+    """홈 리셋 → 신고/납부 → (세목) → '신고내역 조회(접수증·납부서)' 모달."""
     await reset_to_home(page, log)
-    if not await _open_and_click_submenu(page, "신고/납부", "양도소득세", log):
-        log("[!] (홈택스) 양도소득세 진입 실패")
+    if not await _open_and_click_submenu(page, "신고/납부", tax.menu, log):
+        log(f"[!] (홈택스) {tax.menu} 진입 실패")
+        return False
+    if not await _on_tax_screen(page, tax, log):
         return False
     if await _click_task_link(page, [LINK_RECEIPT_INQUIRY, "신고내역 조회", "접수증·납부서"]):
         log("[v] (홈택스) 신고내역 조회 모달 열림")
@@ -1549,11 +1632,12 @@ async def _click_text_in_frames(window, text: str) -> bool:
 
 
 async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "pdf",
-                      include_name: bool = False, log=print, receipt_no: str = "") -> dict:
+                      include_name: bool = False, log=print, receipt_no: str = "",
+                      tax=taxtypes.YANGDO) -> dict:
     """신고내역 모달에서 **receipt_no 줄의** 납부서 [보기] → 납부서 목록 팝업 → 각 납부서 PDF저장/출력.
 
     납부서는 분납 시 여러 건. img[alt='납부서'](btn_print.png) 클릭 → 납부서 clipreport 창.
-    파일명: [납부서]{이름}_양도소득세_{납부기한}.pdf (납부기한은 목록 표에서 fetch).
+    파일명: [납부서]{이름}_{세목}_{납부기한}.pdf (납부기한은 목록 표에서 fetch).
     납부할금액 0/기한경과면 목록에 안 뜸 → 0건이면 빈 결과(차손 등).
     """
     from pathlib import Path
@@ -1626,7 +1710,7 @@ async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "p
             await win.wait_for_timeout(800)
             sc = await _clipreport_scope(win)
             due = pdf_save.fmt_due(dues[i] if i < len(dues) else "")
-            tgt = pdf_dir / pdf_save.doc_name("납부서", ["양도소득세", due], include_name, label)
+            tgt = pdf_dir / pdf_save.doc_name("납부서", [tax.label, due], include_name, label)
             if sc and await _clipreport_print(sc, tgt, log, save=save, page=win):
                 result["saved"].append(tgt.name)
                 log(f"[v] (홈택스) 납부서 {'저장' if save else '출력'}: {tgt.name}")
