@@ -76,6 +76,6 @@ def detect(path) -> TaxType | None:
     code = head[2:9] if head[:2] == "01" else ""
     if code in _BY_CODE:
         return _BY_CODE[code]
-    if code.startswith("G") or Path(path).name.startswith("증여_"):
+    if code.startswith("G") or Path(path).name.startswith(("상속_", "증여_")):
         return None
     return YANGDO

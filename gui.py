@@ -715,6 +715,7 @@ class App:
         self._phase_rows: dict = {}     # phase_key -> 셀이 들어갈 프레임
         self._fixed_cells: set = set()  # 누를 수 없는 칸(해당 없음·준비 중)의 (phase_key, person_idx)
         self._matrix_for: list = []     # 지금 그려진 칸의 주인 — [(신고인, 세목)] (칸 번호 순서)
+        self._run_people: list = []     # 이번 실행의 신고인 — 실행기가 알려오는 번호 순서
 
         body = tk.Frame(c, bg=CARD)
         body.pack(fill="x", padx=16, pady=(0, 8))
@@ -872,8 +873,6 @@ class App:
     def _sync_matrix(self):
         """빈칸에 직접 입력하는 등으로 신고인 구성이 달라졌으면 칸을 다시 그린다.
         (칸 번호 = 입력된 사람 순서라, 안 맞으면 남의 칸 설정으로 실행된다.)"""
-        if self._busy or not hasattr(self, "_phase_rows"):
-            return
         now = self._matrix_people()
         if len(now) != len(self._matrix_for) or any(
                 a is not b or t != u for (a, t), (b, u) in zip(now, self._matrix_for)):
@@ -1354,6 +1353,7 @@ class App:
         ) for i, pv in enumerate(active, 1)]
 
         # 사람마다 실행할 단계 = 단계 토글 ON × 그 사람 셀 체크 ON
+        self._run_people = active
         jobs = []
         for i, inp in enumerate(people):
             keys = [k for k in selected
@@ -1564,8 +1564,14 @@ class App:
     def _set_phase(self, key: str, status: str, person: int | None = None):
         """단계×신고인 칸 상태 갱신. 결과가 나오면(완료든 실패든) 체크를 풀어, 다음 [시작]은
         사용자가 다시 켠 칸과 아직 돌지 않은 '대기' 칸만 돌린다."""
-        targets = [person] if person is not None else \
-                  [i for (k, i) in self._cells if k == key]
+        if person is None:
+            targets = [i for (k, i) in self._cells if k == key]
+        elif person < len(self._run_people):
+            # 실행 중에 목록이 바뀌었을 수 있다 — 번호가 아니라 그 사람의 칸을 찾는다(지웠으면 없음)
+            targets = [i for i, (pv, _t) in enumerate(self._matrix_for)
+                       if pv is self._run_people[person]]
+        else:
+            targets = [person]
         for i in targets:
             cell = self._cells.get((key, i))
             if cell is None:
