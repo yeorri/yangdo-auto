@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import browser as B
+from .. import ersfile
 from .. import hometax as H
 from .. import rowpick as R
 from .base import Inputs, PhaseResult
@@ -26,6 +27,11 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
     if not inp.hometax_convert_file or not Path(inp.hometax_convert_file).exists():
         res.reason = "홈택스 변환파일 경로가 없거나 파일이 없음"
         log(f"[!] {res.reason}: {inp.hometax_convert_file}")
+        return res
+
+    if ersfile.is_other_tax(inp.hometax_convert_file):
+        res.reason = "상속세·증여세 변환파일 — 양도소득세 신고에 올리지 않음"
+        log(f"[!] {res.reason}")
         return res
 
     page = B.find_page(ctx, "hometax.go.kr")

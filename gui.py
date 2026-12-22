@@ -694,6 +694,8 @@ class App:
         self._cells: dict = {}          # (phase_key, person_idx) -> CellPill
         self._cell_vars: dict = {}      # (phase_key, person_idx) -> BooleanVar
         self._phase_rows: dict = {}     # phase_key -> 셀이 들어갈 프레임
+        self._matrix_for: list = []     # 지금 그려진 칸의 주인(신고인) — 칸 번호 순서
+        self._run_people: list = []     # 이번 실행의 신고인 — 실행기가 알려오는 번호 순서
 
         body = tk.Frame(c, bg=CARD)
         body.pack(fill="x", padx=16, pady=(0, 8))
@@ -791,9 +793,21 @@ class App:
             holder.pack_propagate(False)
             tk.Label(holder, text=nm[:4], bg=CARD, fg=MUTE,
                      font=(FONT, 8, "bold")).pack(expand=True)
-        # 셀
-        old = self._cell_vars
-        old_status = {k: c.status for k, c in self._cells.items()}   # 사람을 추가해도 결과는 남긴다
+        # 셀 — 결과·체크는 **사람을 따라** 옮긴다. 칸 번호로 옮기면 끝난 사람을 목록에서 지웠을 때
+        # 다음 사람이 '완료'로 보이고 실행에서 빠진다(신고 누락).
+        prev, self._matrix_for = self._matrix_for, active
+        if prev:
+            came_from = {i: next((j for j, q in enumerate(prev) if q is pv), None)
+                         for i, pv in enumerate(active)}
+        else:
+            came_from = {0: 0}      # 아직 아무도 없을 때 미리 눌러 둔 칸은 첫 사람에게
+        old, old_status = {}, {}
+        for i, j in came_from.items():
+            for mod in ALL_PHASES:
+                k = (mod.KEY, j)
+                if k in self._cells:
+                    old[(mod.KEY, i)] = self._cell_vars[k]
+                    old_status[(mod.KEY, i)] = self._cells[k].status
         self._cells.clear()
         self._cell_vars = {}
         for mod in ALL_PHASES:
@@ -819,6 +833,13 @@ class App:
             self.mcanvas.itemconfig(self._mwin, width=max(need, self.mcanvas.winfo_width()))
         except Exception:
             pass
+
+    def _sync_matrix(self):
+        """빈칸에 직접 입력하는 등으로 신고인 구성이 달라졌으면 칸을 다시 그린다.
+        (칸 번호 = 입력된 사람 순서라, 안 맞으면 남의 칸 설정으로 실행된다.)"""
+        now = [pv for pv in self.people if not self._is_blank(pv)]
+        if [id(pv) for pv in now] != [id(pv) for pv in self._matrix_for]:
+            self._render_phase_matrix()
 
     def _row_on(self, phase_key: str) -> bool:
         """그 단계 줄에 켜진(대기) 칸이 하나라도 있는가 — '이 단계를 이번에 쓰는가'."""
@@ -1145,6 +1166,7 @@ class App:
         return out
 
     def _refresh_validation(self):
+        self._sync_matrix()
         miss = self._missing()
         self.start_btn.set_enabled(not miss)
         self.hint_var.set(("필요: " + ", ".join(miss)) if miss else "")
@@ -1229,6 +1251,7 @@ class App:
         ) for i, pv in enumerate(active, 1)]
 
         # 사람마다 실행할 단계 = 단계 토글 ON × 그 사람 셀 체크 ON
+        self._run_people = active
         jobs = []
         for i, inp in enumerate(people):
             keys = [k for k in selected
@@ -1439,8 +1462,13 @@ class App:
     def _set_phase(self, key: str, status: str, person: int | None = None):
         """단계×신고인 칸 상태 갱신. 결과가 나오면(완료든 실패든) 체크를 풀어, 다음 [시작]은
         사용자가 다시 켠 칸과 아직 돌지 않은 '대기' 칸만 돌린다."""
-        targets = [person] if person is not None else \
-                  [i for (k, i) in self._cells if k == key]
+        if person is None:
+            targets = [i for (k, i) in self._cells if k == key]
+        elif person < len(self._run_people):
+            # 실행 중에 목록이 바뀌었을 수 있다 — 번호가 아니라 그 사람의 칸을 찾는다(지웠으면 없음)
+            targets = [i for i, pv in enumerate(self._matrix_for) if pv is self._run_people[person]]
+        else:
+            targets = [person]
         for i in targets:
             cell = self._cells.get((key, i))
             if cell is None:

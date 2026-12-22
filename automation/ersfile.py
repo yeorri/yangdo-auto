@@ -126,6 +126,22 @@ def group_by_person(paths) -> list[dict]:
     return rows
 
 
+def is_other_tax(path) -> bool:
+    """상속세·증여세 변환파일인가 — 이 프로그램은 양도 전용이라 목록에서 빼고 신고도 막는다.
+
+    같은 폴더(ERSDATA)에 같은 확장자(.01)로 만들어져 양도 신고인처럼 섞여 나왔다.
+    이름 앞부분으로 보고, 이름을 바꾼 파일은 첫 레코드의 서식코드로 본다(상속 G101000).
+    ⚠ 모르는 코드는 막지 않는다 — 양도 확정신고 등은 C116300이 아닐 수 있다.
+    """
+    if Path(path).name.startswith(("상속_", "증여_")):
+        return True
+    try:
+        with open(path, "rb") as f:
+            return f.read(3) == b"01G"
+    except OSError:
+        return False
+
+
 def scan_folder(folder) -> list[dict]:
     """변환파일 폴더를 스캔해 신고건 목록을 최근 수정순으로 반환.
 
@@ -137,7 +153,7 @@ def scan_folder(folder) -> list[dict]:
         return []
     exts = [e.upper() for e in HOMETAX_EXTS + WETAX_EXTS]
     paths = [p for p in root.iterdir()
-             if p.is_file() and p.suffix.upper() in exts]
+             if p.is_file() and p.suffix.upper() in exts and not is_other_tax(p)]
     rows = group_by_person(paths)
     rows.sort(key=lambda r: r["mtime"], reverse=True)
     return rows
