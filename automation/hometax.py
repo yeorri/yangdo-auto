@@ -1237,7 +1237,8 @@ async def query_inquiry(page, rrn: str, log=print) -> bool:
 
 
 async def open_receipt_docs(ctx, page, rrn: str, log=print,
-                            receipt_no: str = "", filed_now: bool = False) -> str:
+                            receipt_no: str = "", filed_now: bool = False,
+                            must_have: str = "") -> str:
     """주민번호 조회 → **이 신고건의** 접수번호 링크 클릭(접수증/신고서/공개여부 창들 오픈).
 
     반환: 사용한 접수번호('' = 실패). 같은 사람 신고건이 여러 줄일 수 있어 '첫 링크'를 누르지
@@ -1245,7 +1246,7 @@ async def open_receipt_docs(ctx, page, rrn: str, log=print,
     """
     if not await query_inquiry(page, rrn, log):
         return ""
-    rc = await R.resolve(page, receipt_no, filed_now, log)
+    rc = await R.resolve(page, receipt_no, filed_now, log, must_have=must_have)
     if not rc:
         return ""
     try:
@@ -1465,7 +1466,8 @@ async def _clipreport_print(scope, target, log=print, save: bool = True,
 
 
 async def print_documents(ctx, page, pdf_dir, label: str, disclose: bool = True,
-                          output_mode: str = "pdf", include_name: bool = False, log=print) -> dict:
+                          output_mode: str = "pdf", include_name: bool = False, log=print,
+                          tax=taxtypes.YANGDO) -> dict:
     """접수번호 링크로 열린 접수증 + 신고서 목록을 PDF저장/출력. 반환: {saved:[...], failed:[...]}.
 
     호출 전 open_receipt_docs로 창들이 열려 있어야 함. output_mode 'print'면 기본 프린터로 출력.
@@ -1514,7 +1516,7 @@ async def print_documents(ctx, page, pdf_dir, label: str, disclose: bool = True,
             return False
         if "신고서 목록" not in await p.locator("body").inner_text(timeout=2000):
             return False
-        return bool(await _report_items(p))
+        return bool(await _report_items(p, tax.whole_report_list))
 
     viewer = await wait_page(ctx, _is_viewer, timeout=20)
     if viewer is None:
@@ -1522,7 +1524,7 @@ async def print_documents(ctx, page, pdf_dir, label: str, disclose: bool = True,
         result["failed"].append("[신고서 뷰어 없음]")
         return result
 
-    items = await _report_items(viewer)
+    items = await _report_items(viewer, tax.whole_report_list)
     log(f"[i] (홈택스) 신고서 {len(items)}건: {items}")
     if not items:
         # ⚠ 양도세 신고서는 최소 1건(과세표준 신고 및 납부계산서)이 반드시 있다.
@@ -1534,6 +1536,7 @@ async def print_documents(ctx, page, pdf_dir, label: str, disclose: bool = True,
     for it in items:
         if not await _click_text_in_frames(viewer, it):
             log(f"  [!] 목록 클릭 실패: {it}")
+            result["failed"].append(it)      # 빠진 서식이 있는데 '성공'으로 끝나지 않게
             continue
         await viewer.wait_for_timeout(800)   # _clipreport_print가 데이터 로드를 따로 대기
         sc = await _clipreport_scope(viewer)
@@ -1565,12 +1568,29 @@ _REPORT_LIST_JS = """() => {
 }"""
 
 
-async def _report_items(window) -> list:
+# 상속세용 — 계산서·명세서가 하나라도 든 목록(ul)을 찾아 **그 목록의 항목을 이름과 상관없이 전부** 읽는다.
+# (2026-12-22: 목록 6개 중 '금융재산 상속공제 신고서'가 위 조건에 걸리지 않아 표시 없이 빠졌다.)
+_REPORT_WHOLE_LIST_JS = """() => {
+    const vis = el => { const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0; };
+    const text = el => (el.innerText || '').replace(/\\s+/g, ' ').trim();
+    const out = [];
+    for (const ul of document.querySelectorAll('ul, ol')) {
+        const names = [...ul.children].filter(li => li.tagName === 'LI' && vis(li) && li.querySelector('a'))
+            .map(text).filter(t => t);
+        if (!names.some(t => t.includes('계산서') || t.includes('명세서'))) continue;
+        for (const t of names) if (!out.includes(t)) out.push(t);
+    }
+    return out;
+}"""
+
+
+async def _report_items(window, whole: bool = False) -> list:
     """창의 모든 프레임에서 신고서 목록 항목을 모은다(프레임당 JS 1회)."""
     items: list = []
     for frame in window.frames:
         try:
-            found = await frame.evaluate(_REPORT_LIST_JS)
+            found = await frame.evaluate(_REPORT_WHOLE_LIST_JS if whole else _REPORT_LIST_JS)
         except Exception:
             continue
         for t in found:
@@ -1636,12 +1656,38 @@ async def _click_text_in_frames(window, text: str) -> bool:
     return False
 
 
+# 납부서 목록 창에서 납부서를 여는 요소에 순서대로 표시(data-yd-nap)를 달고 납부기한을 돌려준다.
+# 예전 화면은 img[alt='납부서'] 아이콘, 2026-12-22 상속세 화면은 줄마다 [보기] 버튼이었다. 아이콘이 있으면
+# 예전처럼 아이콘을, 없으면 **납부서 목록 창 안의** 납부기한이 있는 줄에서 [보기]를 쓴다
+# (뒤에 깔린 신고내역 창에도 [보기]가 있어 창을 한정해야 한다).
+_NAPBU_LIST_JS = r"""() => {
+  document.querySelectorAll('[data-yd-nap]').forEach(e => e.removeAttribute('data-yd-nap'));
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const date = tr => ((tr && tr.innerText || '').match(/20\d\d-\d\d-\d\d/) || [''])[0];
+  let hits = [...document.querySelectorAll("img[alt='납부서']")].map(e => [e, date(e.closest('tr'))]);
+  if (!hits.length) {
+    for (const w of document.querySelectorAll('.w2window')) {
+      if (!vis(w) || !(w.innerText || '').includes('납부서 목록')) continue;
+      for (const tr of w.querySelectorAll('tr')) {
+        const due = date(tr);
+        if (!vis(tr) || !due || tr.querySelector('tr')) continue;
+        const b = [...tr.querySelectorAll('button, a, input[type=button]')]
+          .find(e => vis(e) && ((e.innerText || e.value || '') + '').trim() === '보기');
+        if (b && !hits.some(h => h[0] === b)) hits.push([b, due]);
+      }
+    }
+  }
+  hits.forEach((h, i) => h[0].setAttribute('data-yd-nap', String(i)));
+  return hits.map(h => h[1]);
+}"""
+
+
 async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "pdf",
                       include_name: bool = False, log=print, receipt_no: str = "",
                       tax=taxtypes.YANGDO) -> dict:
     """신고내역 모달에서 **receipt_no 줄의** 납부서 [보기] → 납부서 목록 팝업 → 각 납부서 PDF저장/출력.
 
-    납부서는 분납 시 여러 건. img[alt='납부서'](btn_print.png) 클릭 → 납부서 clipreport 창.
+    납부서는 분납 시 여러 건. 줄마다 아이콘 또는 [보기](_NAPBU_LIST_JS) 클릭 → 납부서 clipreport 창.
     파일명: [납부서]{이름}_{세목}_{납부기한}.pdf (납부기한은 목록 표에서 fetch).
     납부할금액 0/기한경과면 목록에 안 뜸 → 0건이면 빈 결과(차손 등).
     """
@@ -1676,22 +1722,12 @@ async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "p
         return result
     await page.wait_for_timeout(2500)
 
-    icons = page.locator("img[alt='납부서']")
-    try:
-        n = await icons.count()
-    except Exception:
-        n = 0
-    # 각 납부서 아이콘의 행에서 납부기한(YYYY-MM-DD) 추출
-    dues = await page.evaluate("""() => {
-        const out=[];
-        document.querySelectorAll("img[alt='납부서']").forEach(img=>{
-            const row=img.closest('tr'); let d='';
-            if(row){ const m=(row.innerText||'').match(/20\\d\\d-\\d\\d-\\d\\d/); if(m) d=m[0]; }
-            out.push(d);
-        });
-        return out;
-    }""")
+    dues = await page.evaluate(_NAPBU_LIST_JS)
+    n = len(dues)
     log(f"[i] (홈택스) 납부서 {n}건 (납부기한 {dues})")
+    if not n and tax.napbu_expected:
+        log("[!] (홈택스) 납부서 목록이 비어 있음 — 낼 세금이 있는지, 납부기한이 지났는지 홈택스에서 확인하세요")
+        result["failed"].append("[납부서 목록이 비어 있음]")
     for i in range(n):
         try:
             # ⚠ WebSquare는 같은 popupID 창을 재사용한다 → 이미 열린 clipreport 창이
@@ -1701,7 +1737,7 @@ async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "p
             win = None
             try:
                 async with ctx.expect_page(timeout=10000) as info:
-                    await page.locator("img[alt='납부서']").nth(i).click(timeout=8000)
+                    await page.locator(f'[data-yd-nap="{i}"]').click(timeout=8000)
                 win = await info.value
             except Exception:
                 win = await wait_page(

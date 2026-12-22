@@ -78,13 +78,14 @@ class 화면(unittest.TestCase):
         self.a._on_people_picked([self.rows["inherit"], self.rows["yangdo"]], "")
         self.assertEqual(self.on(0), HT)
         self.assertEqual(self.on(1), ALL)
-        self.assertEqual(self.cells(0), ["idle", "na", "idle", "soon", "na", "soon", "na"])
+        self.assertEqual(self.cells(0), ["idle", "na", "idle", "idle", "na", "idle", "na"])
         self.assertEqual(self.jobs(), [("김가상", "inherit", HT), ("홍길동", "yangdo", ALL)])
 
     def test_상속만_고르면_위택스_입력을_요구하지_않는다(self):
         self.a._on_people_picked([self.rows["inherit"]], "")
-        self.assertEqual(self.a._missing(), ["김가상: 부속서류 폴더"])
+        self.assertEqual(self.a._missing(), ["김가상: 부속서류 폴더", "김가상: PDF 저장 폴더"])
         self.a.people[0]["attach"].set(str(self.d))
+        self.a.people[0]["outdir"].set(str(self.d))
         self.assertEqual(self.a._missing(), [])
 
     def test_양도만_고르면_필요한_입력은_예전과_같다(self):

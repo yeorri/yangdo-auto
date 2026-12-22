@@ -40,7 +40,8 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         res.reason = "신고내역 조회 화면 진입 실패"
         return res
     rc = await H.open_receipt_docs(ctx, page, inp.seller_rrn, log,
-                                   receipt_no=inp.hometax_receipt_no, filed_now=inp.hometax_filed_now)
+                                   receipt_no=inp.hometax_receipt_no, filed_now=inp.hometax_filed_now,
+                                   must_have=tax.row_word)
     if not rc:
         res.reason = "신고건을 특정하지 못했거나 접수번호 링크를 열지 못함"
         return res
@@ -50,7 +51,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
     summary = await H.print_documents(
         ctx, page, out_dir, inp.name_label,
         disclose=inp.disclose_personal_info, output_mode=inp.output_mode,
-        include_name=inp.include_name, log=log,
+        include_name=inp.include_name, log=log, tax=tax,
     )
     res.outputs = summary.get("saved", [])
     failed = summary.get("failed", [])

@@ -19,7 +19,7 @@ from automation.phases.base import Inputs, PhaseResult
 
 HEIR = "8505052345678"         # 지어낸 번호
 DEAD = "4001011234567"
-HT = ["hometax_filing", "hometax_attach"]
+HT = ["hometax_filing", "hometax_attach", "hometax_docs", "hometax_napbu"]
 FNAME = "상속_김가상_20260816_G101000.01"
 
 
@@ -77,7 +77,7 @@ class 파일(unittest.TestCase):
 
 
 class 실행(unittest.TestCase):
-    def test_상속은_위택스와_준비중_단계를_돌지_않는다(self):
+    def test_상속은_위택스_단계를_돌지_않는다(self):
         calls, asked, _ = run_batch([(Inputs(name_label="상", tax="inherit"), ALL)])
         self.assertEqual([k for _n, k in calls], HT)
         self.assertEqual(asked, [("홈택스",)])

@@ -45,7 +45,8 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         return res
 
     # 어느 신고건의 납부서인가 — 접수번호 줄을 정하지 못하면 멈춘다(다른 건의 납부서를 저장하지 않게).
-    rc = await R.resolve(page, inp.hometax_receipt_no, inp.hometax_filed_now, log)
+    rc = await R.resolve(page, inp.hometax_receipt_no, inp.hometax_filed_now, log,
+                         must_have=tax.row_word)
     if not rc:
         res.reason = "어느 신고건인지 특정하지 못함 — 납부서를 출력하지 않음"
         return res
