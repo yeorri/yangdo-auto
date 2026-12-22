@@ -360,11 +360,13 @@ async def _try_click_modal_confirm(page, must_contain: str) -> bool:
     return False
 
 
-async def _wait_receipt_modal(page, log=print, timeout: int = 25) -> bool:
+async def _wait_receipt_modal(page, log=print, timeout: int = 25, need_number: bool = False) -> bool:
     """접수증 모달이 뜰 때까지 대기. 등장 = 제출 성공 신호.
 
     닫지 않고 화면에 남겨 둔다 — 다음 phase가 reset_to_home로 정리하고,
     사용자는 접수증 화면으로 제출 성공을 눈으로 확인할 수 있다(phase 시작-리셋 원칙).
+    need_number(상속): 접수번호가 찍힐 때까지 기다린다 — 접수증 창은 '0건'인 빈 틀로 먼저 뜨고
+    내용이 나중에 채워진다(2026-12-22 확인). 창만 보고 성공으로 보면 접수되지 않은 것도 성공이 된다.
     """
     for _ in range(timeout):
         for frame in page.frames:
@@ -375,6 +377,8 @@ async def _wait_receipt_modal(page, log=print, timeout: int = 25) -> bool:
                     if not await win.is_visible():
                         continue
                     txt = await win.inner_text()
+                    if need_number and not R.RECEIPT_RE.search(txt):
+                        continue
                     if "접수증" in txt or "접수내용" in txt or "접수 되었습니다" in txt:
                         log("[v] (홈택스) 접수증 확인 — 제출 완료 (화면 유지)")
                         return True
@@ -455,7 +459,7 @@ async def _click_btn_by_text(page, text: str) -> bool:
     }""", text)
 
 
-async def submit_filing(page, log=print) -> bool:
+async def submit_filing(page, log=print, tax=taxtypes.YANGDO) -> bool:
     """검증완료 화면 → [제출하러 가기] → [전자파일 제출하기] → 제출확인 → 접수증 등장 확인.
 
     ⚠ 실제·비가역 제출. 접수증 모달 등장 = 제출 성공(닫지 않고 화면에 남겨 둠).
@@ -484,9 +488,10 @@ async def submit_filing(page, log=print) -> bool:
         return False
     await page.wait_for_timeout(1500)
     # 제출 확인 모달('정상 변환된 신고서를 제출합니다') 확인
-    await _click_modal_confirm(page, must_contain="제출", log=log)
+    for text in tax.submit_confirms:
+        await _click_modal_confirm(page, must_contain=text, log=log)
     # 접수증 모달 등장 = 제출 성공. 닫지 않고 그대로 둔다(다음 phase가 리셋).
-    if await _wait_receipt_modal(page, log):
+    if await _wait_receipt_modal(page, log, need_number=tax.check_file):
         return True
     # ⚠ 예전엔 여기서도 True를 돌려줬는데, 실제로 제출이 안 된 경우(엉뚱한 화면에서 제출
     # 시도 등)까지 성공으로 보고돼 뒷 단계가 줄줄이 헛돌았다 → 실패로 처리한다.

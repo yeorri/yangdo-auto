@@ -157,6 +157,42 @@ class 신고건고르기(unittest.TestCase):
         self.assertEqual(self.pick([self.YD, self.IH], "", now=True), self.YD[0])
 
 
+class 제출확인창(unittest.TestCase):
+    """[전자파일 제출하기] 뒤의 확인 창과 접수증 판정."""
+
+    def submit(self, tax, receipt_text):
+        clicked = []
+
+        async def confirm(page, must_contain, log=print, timeout=4.0):
+            clicked.append(must_contain)
+            return True
+        win = mock.MagicMock(is_visible=mock.AsyncMock(return_value=True),
+                             inner_text=mock.AsyncMock(return_value=receipt_text))
+        page = mock.MagicMock()
+        page.wait_for_timeout = mock.AsyncMock()
+        page.get_by_text.return_value.first.click = mock.AsyncMock()
+        page.locator.return_value.inner_text = mock.AsyncMock(return_value="")
+        frame = mock.MagicMock()
+        frame.locator.return_value.count = mock.AsyncMock(return_value=1)
+        frame.locator.return_value.nth.return_value = win
+        page.frames = [frame]
+        with mock.patch.object(H, "_click_modal_confirm", confirm):
+            ok = asyncio.run(H.submit_filing(page, lambda *_a: None, tax))
+        return ok, clicked
+
+    FILLED = "상속세 신고서 접수증(파일변환) 정상건수 1건 222-2026-2-222222222222"
+
+    def test_상속은_확인_창_두_개를_차례로_누른다(self):
+        self.assertEqual(self.submit(T.INHERIT, self.FILLED),
+                         (True, ["정상 변환된 신고서를 제출", "신고서를 제출하시겠습니까"]))
+
+    def test_상속은_접수번호가_없는_빈_접수증을_성공으로_보지_않는다(self):
+        self.assertFalse(self.submit(T.INHERIT, "신고서 접수증 (파일변환) 총 신고건수 0건")[0])
+
+    def test_양도는_예전과_같다(self):
+        self.assertEqual(self.submit(T.YANGDO, "신고서 접수증 (파일변환)"), (True, ["제출"]))
+
+
 class 제출전(unittest.TestCase):
     """신고 단계가 제출까지 가면 안 되는 경우 — submit_filing이 불리지 않아야 한다."""
 

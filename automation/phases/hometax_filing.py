@@ -91,7 +91,7 @@ async def run(ctx, inp: Inputs, emit, stop_check=None) -> PhaseResult:
         return res
 
     # 4) 제출하러 가기 → 전자파일 제출하기 → 제출확인 → 접수증 '닫기' (실제·비가역)
-    ok = await H.submit_filing(page, log)
+    ok = await H.submit_filing(page, log, tax)
     res.ok = ok
     res.reason = (res.reason or "") + ("제출 완료" if ok else "제출 실패")
     if ok:

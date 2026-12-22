@@ -27,6 +27,7 @@ class TaxType:
     title: str = ""             # 화면 제목(h2). 비어 있으면 대조하지 않는다
     row_word: str = ""          # 접수번호를 모를 때, 조회 줄에 이 글자가 있어야 이 세목 건으로 본다
     check_file: bool = False    # 제출 전에 '검증된 파일 이름 = 올린 파일'을 확인하는가
+    submit_confirms: tuple = ("제출",)   # [전자파일 제출하기] 뒤에 차례로 뜨는 확인 창의 문구
     na_phases: frozenset = frozenset()       # 이 세목에 없는 단계 → 칸이 '해당 없음'
     pending_phases: frozenset = frozenset()  # 아직 만들지 않은 단계 → 칸이 '준비 중'
 
@@ -45,6 +46,8 @@ INHERIT = TaxType(
     key="inherit", short="상속", label="상속세", form_code="G101000",
     menu="상속세", person="대표상속인", title="상속세 신고",
     row_word="상속", check_file=True,
+    # 2026-12-22 실제 제출로 확인: 양도와 달리 확인 창이 하나 더 뜬다. 안 누르면 접수되지 않는다.
+    submit_confirms=("정상 변환된 신고서를 제출", "신고서를 제출하시겠습니까"),
     na_phases=WETAX_PHASES,            # 상속세에는 지방소득세가 없다
     # 접수된 상속 건이 있어야 화면을 볼 수 있다 — 확인하고 나서 연다.
     # (신고서 목록에서 '계산서·명세서'만 뽑는 지금 조건이면 '금융재산 상속공제 신고서' 등이
