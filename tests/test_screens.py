@@ -61,6 +61,11 @@ class 화면읽기(unittest.TestCase):
     def test_상속_신고서는_이름과_상관없이_목록_전체를_뽑는다(self):
         self.assertEqual(self.read(REPORTS, H._REPORT_WHOLE_LIST_JS), NAMES)
 
+    def test_증여_신고서는_긴_이름도_빠지지_않는다(self):
+        names = ["증여세과세표준신고 및 자진납부계산서 (기본세율 적용 증여재산 신고용 )", "증여재산평가 및 과세가액 명세서"]
+        html = "신고서 목록<ul>" + "".join(f"<li><a>{n}</a></li>" for n in names) + "</ul>"
+        self.assertEqual(self.read(html, H._REPORT_WHOLE_LIST_JS), names)
+
     def test_양도_신고서_조건은_그대로다(self):
         self.assertEqual(self.read(REPORTS, H._REPORT_LIST_JS), NAMES[:2])
 

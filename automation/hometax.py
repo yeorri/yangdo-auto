@@ -1682,6 +1682,65 @@ _NAPBU_LIST_JS = r"""() => {
 }"""
 
 
+async def _close_reports(ctx) -> None:
+    """남아 있는 출력 창(clipreport)을 닫는다 — 앞 신고건의 창을 이번 납부서로 착각하지 않게."""
+    for p in list(ctx.pages):
+        if "clipreport" in (p.url or ""):
+            try:
+                await p.close()
+            except Exception:
+                pass
+
+
+async def _napbu_list_or_direct(ctx, page, tax, timeout: float = 12.0) -> tuple:
+    """납부서 [보기]를 누른 뒤 뜬 것 → (납부기한 목록, 바로 열린 납부서 창 또는 None).
+
+    납부서가 여러 장(분납)이면 '납부서 목록' 창이, **한 장이면 목록 없이 납부서가 바로** 열린다
+    (2026-12-30 증여세 실제 화면). 바로 열린 창은 내용(세목 + 납부기한)으로 납부서인지 확인한다.
+    """
+    import re as _re
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while True:
+        dues = await page.evaluate(_NAPBU_LIST_JS)
+        if dues:
+            return dues, None
+        for p in list(ctx.pages):
+            if "clipreport" not in (p.url or ""):
+                continue
+            for frame in p.frames:
+                try:
+                    text = await frame.evaluate("() => (document.body && document.body.innerText) || ''")
+                except Exception:
+                    continue
+                text = _re.sub(r"\s+", "", text)        # 출력 창은 글자마다 띄어져 있다
+                m = _re.search(r"납부기한(20\d\d)년(\d\d?)월(\d\d?)일", text)
+                if m and tax.label in text and "접수증" not in text:
+                    return [f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"], p
+        if loop.time() >= deadline:
+            return [], None
+        await page.wait_for_timeout(400)
+
+
+async def _save_direct_napbu(win, due, pdf_dir, tax, include_name, label, save, result, log=print) -> None:
+    """목록 없이 바로 열린 납부서 한 장을 저장/출력하고 창을 닫는다. 결과는 result에 적는다."""
+    try:
+        sc = await _clipreport_scope(win)
+        tgt = pdf_dir / pdf_save.doc_name("납부서", [tax.label, pdf_save.fmt_due(due)], include_name, label)
+        if sc and await _clipreport_print(sc, tgt, log, save=save, page=win):
+            result["saved"].append(tgt.name)
+            log(f"[v] (홈택스) 납부서 {'저장' if save else '출력'}: {tgt.name}")
+        else:
+            result["failed"].append("납부서1")
+    except Exception as e:  # noqa: BLE001
+        log(f"  [!] (홈택스) 납부서 실패: {str(e)[:70]}")
+        result["failed"].append("납부서1")
+    try:
+        await win.close()
+    except Exception:
+        pass
+
+
 async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "pdf",
                       include_name: bool = False, log=print, receipt_no: str = "",
                       tax=taxtypes.YANGDO) -> dict:
@@ -1714,6 +1773,8 @@ async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "p
         log(f"[!] (홈택스) 접수번호 {receipt_no} 줄을 찾지 못함 — 납부서 출력 중단")
         result["failed"].append("[신고건 줄 없음]")
         return result
+    if tax.napbu_expected:
+        await _close_reports(ctx)
     try:
         await page.locator(R.PICK).first.click(timeout=5000)
     except Exception as e:
@@ -1722,12 +1783,19 @@ async def print_napbu(ctx, page, pdf_dir, label: str = "", output_mode: str = "p
         return result
     await page.wait_for_timeout(2500)
 
-    dues = await page.evaluate(_NAPBU_LIST_JS)
+    direct = None
+    if tax.napbu_expected:
+        dues, direct = await _napbu_list_or_direct(ctx, page, tax)
+    else:
+        dues = await page.evaluate(_NAPBU_LIST_JS)
     n = len(dues)
     log(f"[i] (홈택스) 납부서 {n}건 (납부기한 {dues})")
     if not n and tax.napbu_expected:
         log("[!] (홈택스) 납부서 목록이 비어 있음 — 낼 세금이 있는지, 납부기한이 지났는지 홈택스에서 확인하세요")
         result["failed"].append("[납부서 목록이 비어 있음]")
+    if direct is not None:
+        await _save_direct_napbu(direct, dues[0], pdf_dir, tax, include_name, label, save, result, log)
+        return result
     for i in range(n):
         try:
             # ⚠ WebSquare는 같은 popupID 창을 재사용한다 → 이미 열린 clipreport 창이

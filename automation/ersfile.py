@@ -63,6 +63,35 @@ def parse_inherit_file(path) -> dict:
     return out
 
 
+def parse_gift_file(path) -> dict:
+    """증여세 변환파일(G101500)에서 수증자·증여자 추출.
+
+    2026-12-30 실제 파일 1건으로 위치 확인(CP949 **바이트** 기준, 파일 이름과 대조):
+      02 레코드 [9:22] 수증자 주민번호, [22:52] 수증자 성명, [254:267] 증여자 주민번호,
+                [267:297] 증여자 성명, [381:389] 증여일
+      (01 레코드 [58:88]은 상속과 같이 세무대리인 이름이다)
+    name·rrn 모두 **수증자**(납세자). 반환 키는 parse_convert_file과 같고, donor(증여자)·gift_ymd가 더 있다.
+    """
+    out = {"name": "", "rrn": "", "report_ym": "", "ok": False, "donor": "", "gift_ymd": ""}
+    try:
+        recs = Path(path).read_bytes().splitlines()
+    except OSError:
+        return out
+    r2 = next((r for r in recs if r[:2] == b"02"), b"")
+
+    def cut(a: int, b: int) -> str:
+        return r2[a:b].decode("cp949", errors="replace").strip()
+
+    rrn, day = cut(9, 22), cut(381, 389)
+    out["name"], out["donor"] = cut(22, 52), cut(267, 297)
+    if re.fullmatch(r"\d{13}", rrn):
+        out["rrn"] = rrn
+    if re.fullmatch(r"20\d{6}", day):
+        out["gift_ymd"] = day
+    out["ok"] = bool(out["name"] and out["rrn"])
+    return out
+
+
 def parse_convert_file(path) -> dict:
     """변환파일에서 신고인 정보 추출. 실패해도 예외 없이 빈 값 반환.
 
@@ -70,10 +99,13 @@ def parse_convert_file(path) -> dict:
       name      신고인 성명
       rrn       주민등록번호 13자리(하이픈 없음)
       report_ym 신고연월 'YYYYMM'
-    상속세 파일은 parse_inherit_file로 읽는다(레코드 구조가 다르다).
+    상속세·증여세 파일은 각각 parse_inherit_file·parse_gift_file로 읽는다(레코드 구조가 다르다).
     """
-    if taxtypes.detect(path) is taxtypes.INHERIT:
+    tax = taxtypes.detect(path)
+    if tax is taxtypes.INHERIT:
         return parse_inherit_file(path)
+    if tax is taxtypes.GIFT:
+        return parse_gift_file(path)
     out = {"name": "", "rrn": "", "report_ym": "", "ok": False}
     try:
         text = read_text(path)
@@ -142,13 +174,17 @@ def group_by_person(paths) -> list[dict]:
         tax = taxtypes.detect(path) or taxtypes.YANGDO
         if tax is taxtypes.INHERIT:      # 이름 규칙이 다르다(상속_{피상속인}_{상속개시일}_{코드})
             fn = {"trade_ym": info["death_ymd"], "asset": "", "name_in_file": fn["name_in_file"]}
+        elif tax is taxtypes.GIFT:       # 증여_{수증자}({증여자})_{증여일} — 이름에 서식코드가 없다
+            fn = {"trade_ym": info["gift_ymd"], "asset": "", "name_in_file": ""}
         rrn, name = info["rrn"], info["name"] or fn["name_in_file"]
         key = f"{rrn}|{fn['trade_ym']}" if rrn else f"?{path.stem}"
+        if tax is taxtypes.GIFT:         # 같은 날 아버지·할아버지에게 받으면 신고가 둘이다 → 합치지 않게
+            key += f"|{info['donor'] or path.stem}"
         row = index.get(key)
         if row is None:
             row = {"name": name, "rrn": rrn, "trade_ym": fn["trade_ym"],
                    "asset": fn["asset"], "hometax": "", "wetax": "", "mtime": 0.0,
-                   "tax": tax.key, "heir": info.get("heir", "")}
+                   "tax": tax.key, "other": info.get("heir") or info.get("donor") or ""}
             index[key] = row
             rows.append(row)
         elif name and not row["name"]:
@@ -177,7 +213,7 @@ def scan_folder(folder) -> list[dict]:
     exts = [e.upper() for e in HOMETAX_EXTS + WETAX_EXTS]
     paths = [p for p in root.iterdir()
              if p.is_file() and p.suffix.upper() in exts
-             and taxtypes.detect(p) is not None]        # 아직 지원하지 않는 증여 등은 빼 둔다
+             and taxtypes.detect(p) is not None]        # 모르는 상속·증여 계열 파일은 빼 둔다
     rows = group_by_person(paths)
     rows.sort(key=lambda r: r["mtime"], reverse=True)
     return rows

@@ -1,4 +1,4 @@
-"""양도소득세(홈택스+위택스)·상속세(홈택스) 신고 자동화 — Tkinter GUI (모던 테마).
+"""양도소득세(홈택스+위택스)·상속세·증여세(홈택스) 신고 자동화 — Tkinter GUI (모던 테마).
 
 phase를 각각 켜고(선택 실행) 전부 켜서(연속 실행) 돌릴 수 있다. 기본 순서는 레지스트리 순.
 순수 Tkinter Canvas로 그린 커스텀 테마(외부 의존성 없음): 다크 헤더 + 화이트 카드 +
@@ -89,6 +89,7 @@ SITE_BADGE = {
 TAX_BADGE = {
     "yangdo": ("#EEF2FF", "#4F46E5"),
     "inherit": ("#FEF3C7", "#B45309"),
+    "gift": ("#DCFCE7", "#15803D"),
 }
 
 
@@ -275,7 +276,7 @@ class CellPill(tk.Canvas):
         "ok": ("완료", "#DCFCE7", "#15803D"),
         "fail": ("실패", "#FEE2E2", "#B91C1C"),
     }
-    FIXED = {  # 누를 수 없는 칸 — 상속세의 위택스 단계(없음), 아직 만들지 않은 단계
+    FIXED = {  # 누를 수 없는 칸 — 상속세·증여세의 위택스 단계(없음), 아직 만들지 않은 단계
         "na": ("해당 없음", CARD, "#94A3B8"),
         "soon": ("준비 중", CARD, "#94A3B8"),
     }
@@ -441,7 +442,7 @@ class PersonPicker(tk.Toplevel):
         # 헤더
         hd = tk.Frame(self.list_frame, bg=CARD)
         hd.pack(fill="x", padx=10, pady=(8, 2))
-        for txt, w in (("", 3), ("세목", 5), ("성명", 8), ("양도월·상속일", 12), ("자산", 7),
+        for txt, w in (("", 3), ("세목", 5), ("성명", 8), ("양도월·날짜", 12), ("자산", 7),
                        ("홈택스", 6), ("위택스", 6), ("만든 시각", 12)):
             tk.Label(hd, text=txt, width=w, anchor="w", bg=CARD, fg=MUTE,
                      font=(FONT, 8, "bold")).pack(side="left")
@@ -467,7 +468,7 @@ class PersonPicker(tk.Toplevel):
                 cell("있음" if r["wetax"] else "없음", 6,
                      fg="#15803D" if r["wetax"] else "#B91C1C")
             else:
-                cell("-", 6, fg=MUTE)         # 상속세엔 지방세 신고가 없다
+                cell("-", 6, fg=MUTE)         # 상속세·증여세엔 지방세 신고가 없다
             t = datetime.fromtimestamp(r["mtime"]).strftime("%m-%d %H:%M") if r["mtime"] else "-"
             cell(t, 12, fg=MUTE)
         self._refresh_count()
@@ -492,7 +493,7 @@ class PersonPicker(tk.Toplevel):
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("양도·상속세 신고 자동화")
+        root.title("양도·상속·증여세 신고 자동화")
         # 창 크기·위치 — 화면에 들어가는 선에서 최대로 잡고 가운데 배치.
         # (고정 높이로 두면 작업표시줄·타이틀바 때문에 아래가 잘려 매번 옮겨야 했음)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -606,7 +607,7 @@ class App:
         head.pack(fill="x", side="top")
         hin = tk.Frame(head, bg=HEAD)
         hin.pack(fill="x", padx=24, pady=(18, 16))
-        tk.Label(hin, text="양도·상속세 신고 자동화", bg=HEAD, fg="#FFFFFF",
+        tk.Label(hin, text="양도·상속·증여세 신고 자동화", bg=HEAD, fg="#FFFFFF",
                  font=(FONT, 18, "bold")).pack(anchor="w")
         tk.Label(hin, text="홈택스 · 위택스   |   파일변환 신고 → 부속서류 제출 → 서류 PDF·출력",
                  bg=HEAD, fg="#94A3B8", font=(FONT, 9)).pack(anchor="w", pady=(3, 0))
@@ -1026,7 +1027,7 @@ class App:
                 # 긴 경로는 끝부분이 보이도록
                 e.bind("<FocusOut>", lambda ev, ent=e: ent.xview_moveto(1.0))
                 pv.setdefault("_entries", {})[key] = e
-                if key == "wetax" and not tax.has_wetax:      # 상속세엔 위택스 변환파일이 없다
+                if key == "wetax" and not tax.has_wetax:      # 상속세·증여세엔 위택스 변환파일이 없다
                     e.configure(state="disabled", disabledbackground="#F1F5F9")
                     tk.Label(inner, text="해당 없음", bg=CARD, fg=MUTE,
                              font=(FONT, 8)).pack(side="left", padx=(6, 0))
@@ -1050,7 +1051,7 @@ class App:
             v.trace_add("write", lambda *a: self._refresh_validation())
         # 세목 — 변환파일이 정한다. 파일 없이 직접 입력할 때만 배지를 눌러 바꾼다.
         pv["tax"] = tk.StringVar(value=row.get("tax") or "yangdo")
-        pv["heir"] = tk.StringVar(value=row.get("heir") or "")     # 상속: 조회용 번호의 주인
+        pv["other"] = tk.StringVar(value=row.get("other") or "")   # 상속: 대표상속인 / 증여: 증여자
         pv["hometax"].trace_add("write", lambda *a, p=pv: self._on_hometax_changed(p))
         return pv
 
@@ -1062,7 +1063,8 @@ class App:
         tax = taxtypes.detect(path)
         if tax is None:                     # 지원하지 않는 파일 — _missing이 막고 알려준다
             return
-        pv["heir"].set(ersfile.parse_convert_file(path).get("heir", ""))
+        info = ersfile.parse_convert_file(path)
+        pv["other"].set(info.get("heir") or info.get("donor") or "")
         if tax.key != pv["tax"].get():
             self._set_tax(pv, tax.key)
 
@@ -1085,11 +1087,10 @@ class App:
 
     @staticmethod
     def _tax_note(pv: dict) -> str:
-        """상속은 성명(피상속인)과 주민번호(대표상속인)의 주인이 다르다 — 헷갈리지 않게 적어 준다."""
-        if pv["tax"].get() != "inherit":
-            return ""
-        heir = pv["heir"].get().strip()
-        return f"피상속인 · 번호는 대표상속인{f' {heir}' if heir else ''}"
+        """상속은 성명(피상속인)과 주민번호(대표상속인)의 주인이 다르고, 증여는 같은 수증자라도
+        증여자마다 신고가 따로다 — 헷갈리지 않게 적어 준다."""
+        other = pv["other"].get().strip()
+        return taxtypes.get(pv["tax"].get()).note.format(other=f" {other}" if other else "")
 
     def _open_picker(self):
         folder = self._settings.get("convert_folder", "")
@@ -1115,7 +1116,7 @@ class App:
             blank = next((pv for pv in self.people if self._is_blank(pv)), None)
             if blank is not None:
                 blank["tax"].set(r.get("tax") or "yangdo")
-                blank["heir"].set(r.get("heir") or "")
+                blank["other"].set(r.get("other") or "")
                 for k in ("name", "rrn", "hometax", "wetax"):
                     blank[k].set(str(r.get(k, "") or ""))
             else:
@@ -1227,7 +1228,7 @@ class App:
             hometax_out = sel & {"hometax_docs", "hometax_napbu"}
             conv = pv["hometax"].get().strip()
             if "hometax_filing" in sel and os.path.isfile(conv) and taxtypes.detect(conv) is None:
-                miss.append(f"{who}: 지원하지 않는 변환파일(증여세 등)")
+                miss.append(f"{who}: 지원하지 않는 변환파일")
 
             def need(key, label, _pv=pv, _who=who):
                 if not _pv[key].get().strip():

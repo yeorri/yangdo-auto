@@ -71,7 +71,7 @@ class 파일(unittest.TestCase):
         (self.d / "양도_김상속_부동산_202608_C116300.01").write_bytes(yangdo_01("김상속", HEIR))
         self.assertEqual(len(ersfile.scan_folder(self.d)), 2)
 
-    def test_아직_지원하지_않는_증여는_목록에_없다(self):
+    def test_모르는_상속_증여_계열_파일은_목록에_없다(self):
         (self.d / "증여_이증여_20260816_X000000.01").write_bytes(inherit_01("G999999"))
         self.assertEqual([r["tax"] for r in ersfile.scan_folder(self.d)], ["inherit"])
 
